@@ -4,6 +4,7 @@ import { ensureDirectories, getSession } from "./lib/storage";
 import { handleApi } from "./routes/api";
 import { websocketHandlers, allClients } from "./routes/websocket";
 import { initNetwork, registerSprite, updateHeartbeat, buildSpriteRegistration, isNetworkEnabled } from "./lib/network";
+import { isAllowedOrigin } from "./lib/origin";
 
 // Load .env file if present
 const ENV_FILE = join(import.meta.dir, ".env");
@@ -74,6 +75,10 @@ const server = Bun.serve({
 
     // Keepalive WebSocket
     if (url.pathname === "/ws/keepalive") {
+      if (!isAllowedOrigin(req)) {
+        console.warn(`Rejected keepalive WebSocket from origin: ${req.headers.get("origin")}`);
+        return new Response("Forbidden origin", { status: 403 });
+      }
       const upgraded = server.upgrade(req, { data: { type: "keepalive" } });
       if (!upgraded) return new Response("WebSocket upgrade failed", { status: 400 });
       return undefined;
@@ -81,6 +86,14 @@ const server = Bun.serve({
 
     // Chat WebSocket
     if (url.pathname === "/ws") {
+      // Anything sent over this socket is forwarded to claude-hub, which runs
+      // Claude with --dangerously-skip-permissions. Without this check any page
+      // in the user's browser could open the socket and run commands here.
+      if (!isAllowedOrigin(req)) {
+        console.warn(`Rejected chat WebSocket from origin: ${req.headers.get("origin")}`);
+        return new Response("Forbidden origin", { status: 403 });
+      }
+
       const sessionId = url.searchParams.get("session");
       if (!sessionId) return new Response("Missing session ID", { status: 400 });
 

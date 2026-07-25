@@ -541,6 +541,21 @@ Access is controlled via Tailscale:
 - **Not on tailnet = Unauthorized** - Users outside your tailnet see a blocked page with 👾 🚫
 - **Trust model**: Anyone on your tailnet can use the app. Only add trusted devices/users to your tailnet.
 
+### Browser Origin Checks
+
+Tailnet membership controls *who can reach* the app, but it does not control
+*which web page* in a reachable browser is allowed to talk to it. WebSocket
+handshakes are not covered by CORS, so any site you visited while the app was
+reachable could otherwise have opened `/ws` and driven Claude.
+
+WebSocket upgrades are therefore rejected unless the `Origin` header matches the
+host the request arrived on, or an origin in `TAILSCALE_SERVE_URL`,
+`SPRITE_PUBLIC_URL`, or `ALLOWED_ORIGINS`. Requests with no `Origin` header at
+all (curl, native app shells) are still allowed.
+
+If you front the app with an additional proxy or custom domain, add that origin
+to `ALLOWED_ORIGINS` in `.env` as a comma separated list.
+
 ### Claude Code Permissions
 
 This app runs Claude Code with `--dangerously-skip-permissions`, which allows Claude to execute commands without confirmation prompts. This is appropriate for:
