@@ -150,6 +150,8 @@
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.0/marked.min.js"></script>
+  <!-- Sanitizer for Claude's markdown output. Vendored locally on purpose: see public/vendor/README.md -->
+  <script src="/vendor/purify.min.js"></script>
   <script>
     // Hotwire Native Bridge - request to hide native navigation
     (function() {
