@@ -553,6 +553,11 @@ host the request arrived on, or an origin in `TAILSCALE_SERVE_URL`,
 `SPRITE_PUBLIC_URL`, or `ALLOWED_ORIGINS`. Requests with no `Origin` header at
 all (curl, native app shells) are still allowed.
 
+The API applies the same rule: responses only carry CORS headers for an allowed
+origin (never `*`), and state-changing requests (anything other than `GET` or
+`HEAD`) from a disallowed origin are rejected with a 403 rather than being
+executed blind.
+
 If you front the app with an additional proxy or custom domain, add that origin
 to `ALLOWED_ORIGINS` in `.env` as a comma separated list.
 
