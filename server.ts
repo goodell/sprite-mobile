@@ -25,16 +25,30 @@ const PUBLIC_DIR = join(import.meta.dir, "public");
 // Ensure data directories exist
 ensureDirectories();
 
-// CORS headers for cross-origin requests
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
-};
+// CORS headers for cross-origin requests.
+//
+// The API has no authentication, so a wildcard Access-Control-Allow-Origin let
+// any site the user visited read chat transcripts, memories and the sprite
+// roster, and issue writes. Headers are only sent for an origin that passes
+// isAllowedOrigin, and the origin is echoed rather than wildcarded.
+//
+// The app's own UI is same-origin and needs none of this; the only cross-origin
+// requests it makes are no-cors wake pings, whose responses are never read.
+function corsHeadersFor(req: Request): Record<string, string> {
+  const origin = req.headers.get("origin");
+  if (!origin || !isAllowedOrigin(req)) return { Vary: "Origin" };
 
-function addCorsHeaders(response: Response): Response {
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    Vary: "Origin",
+  };
+}
+
+function addCorsHeaders(response: Response, req: Request): Response {
   const newHeaders = new Headers(response.headers);
-  for (const [key, value] of Object.entries(corsHeaders)) {
+  for (const [key, value] of Object.entries(corsHeadersFor(req))) {
     newHeaders.set(key, value);
   }
   return new Response(response.body, {
@@ -64,13 +78,14 @@ const server = Bun.serve({
 
     // Handle CORS preflight
     if (req.method === "OPTIONS") {
-      return new Response(null, { headers: corsHeaders });
+      if (!isAllowedOrigin(req)) return new Response(null, { status: 403 });
+      return new Response(null, { headers: corsHeadersFor(req) });
     }
 
     // API routes
     if (url.pathname.startsWith("/api/")) {
       const response = await handleApi(req, url);
-      if (response) return addCorsHeaders(response);
+      if (response) return addCorsHeaders(response, req);
     }
 
     // Keepalive WebSocket
