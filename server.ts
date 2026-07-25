@@ -84,6 +84,13 @@ const server = Bun.serve({
 
     // API routes
     if (url.pathname.startsWith("/api/")) {
+      // CORS keeps a foreign page from reading responses, but simple requests
+      // are still delivered, so writes need an origin check of their own.
+      if (req.method !== "GET" && req.method !== "HEAD" && !isAllowedOrigin(req)) {
+        console.warn(`Rejected ${req.method} ${url.pathname} from origin: ${req.headers.get("origin")}`);
+        return addCorsHeaders(new Response("Forbidden origin", { status: 403 }), req);
+      }
+
       const response = await handleApi(req, url);
       if (response) return addCorsHeaders(response, req);
     }
