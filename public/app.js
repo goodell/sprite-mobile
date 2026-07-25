@@ -360,6 +360,28 @@
       breaks: true,
     });
 
+    // Render markdown for insertion into the DOM.
+    //
+    // marked does not strip HTML, and Claude's output routinely carries content
+    // it did not author: file contents, command output, fetched web pages. An
+    // <img src=x onerror=...> in any of that would otherwise execute as script
+    // in this origin, which fronts an unauthenticated API and a WebSocket to
+    // Claude running with --dangerously-skip-permissions.
+    function renderMarkdown(text) {
+      if (typeof DOMPurify === 'undefined') {
+        // Sanitizer did not load. Show the source rather than trusting the HTML.
+        console.error('DOMPurify unavailable - rendering markdown as plain text');
+        return escapeHtml(text);
+      }
+
+      return DOMPurify.sanitize(marked.parse(text), {
+        USE_PROFILES: { html: true },
+        FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe', 'object', 'embed', 'link', 'meta'],
+        FORBID_ATTR: ['style', 'srcset', 'formaction', 'background'],
+        ALLOW_DATA_ATTR: false,
+      });
+    }
+
     // Sidebar toggle
     function openSidebar() {
       sidebar.classList.add('open');
@@ -846,7 +868,7 @@
       if (!currentAssistantMessage) startAssistantMessage();
       assistantContent += text;
       const contentEl = currentAssistantMessage.querySelector('.message-content');
-      contentEl.innerHTML = marked.parse(assistantContent);
+      contentEl.innerHTML = renderMarkdown(assistantContent);
       contentEl.classList.add('streaming');
       scrollToBottom();
     }
@@ -905,7 +927,7 @@
       msg.className = 'message assistant';
       const contentEl = document.createElement('div');
       contentEl.className = 'message-content';
-      contentEl.innerHTML = marked.parse(text);
+      contentEl.innerHTML = renderMarkdown(text);
       contentEl.querySelectorAll('pre code').forEach(block => hljs.highlightElement(block));
       msg.innerHTML = `<div class="message-header">Claude</div>`;
       msg.appendChild(contentEl);
