@@ -1,5 +1,6 @@
 import { loadMessages, getSession, updateSession, getInProgressMessage } from "../lib/storage";
 import { generateChatName } from "../lib/claude";
+import { holdSpriteDuringGeneration } from "../lib/keepalive";
 
 // Track all connected clients for broadcast messages (e.g., reload)
 export const allClients = new Set<any>();
@@ -8,20 +9,6 @@ export const allClients = new Set<any>();
 const hubConnections = new Map<any, WebSocket>();
 
 const GO_HUB_URL = process.env.GO_HUB_URL || "ws://localhost:9090";
-
-// Start keepalive session to keep sprite awake during generation
-async function startKeepalive() {
-  try {
-    const response = await fetch('http://localhost:8081/api/keepalive/start', {
-      method: 'POST',
-    });
-    if (response.ok) {
-      console.log('[Keepalive] Started successfully');
-    }
-  } catch (err) {
-    console.error('[Keepalive] Failed to start:', err);
-  }
-}
 
 // Proxy WebSocket connection to Go hub
 function proxyToGoHub(clientWs: any, sessionId: string) {
@@ -106,11 +93,11 @@ export const websocketHandlers = {
 
     const hubWs = hubConnections.get(ws);
     if (hubWs && hubWs.readyState === 1) {
-      // Start keepalive when user sends a message (keeps sprite awake during generation)
+      // Hold the sprite awake while Claude generates
       try {
         const data = JSON.parse(message.toString());
         if (data.type === "user") {
-          startKeepalive().catch(() => {}); // Fire and forget
+          holdSpriteDuringGeneration().catch(() => {}); // Fire and forget
 
           // Auto-generate chat title for first message
           const sessionId = wsData.sessionId;

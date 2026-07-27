@@ -5,6 +5,7 @@ import { handleApi } from "./routes/api";
 import { websocketHandlers, allClients } from "./routes/websocket";
 import { initNetwork, registerSprite, updateHeartbeat, buildSpriteRegistration, isNetworkEnabled } from "./lib/network";
 import { isAllowedOrigin } from "./lib/origin";
+import { releaseSpriteHold } from "./lib/keepalive";
 
 // Load .env file if present
 const ENV_FILE = join(import.meta.dir, ".env");
@@ -176,3 +177,11 @@ if (networkEnabled) {
 // });
 
 console.log(`Claude Mobile server running on http://localhost:${PORT}`);
+
+// Release any sprite hold on shutdown. An unreleased task would keep the sprite
+// billing until it expires, for a run that no longer exists.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    releaseSpriteHold().finally(() => process.exit(0));
+  });
+}
