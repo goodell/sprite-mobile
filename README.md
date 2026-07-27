@@ -54,7 +54,7 @@ The script will:
 
 The script is idempotent and can be safely re-run.
 
-The app is installed to `~/.sprite-mobile` (hidden directory). On each service start, it attempts to auto-update via `git pull` so all sprites receive updates when they wake up.
+The app is installed to `~/.sprite-mobile` (hidden directory). Re-running setup leaves an existing checkout alone; sprite-mobile and claude-hub both track `main` unpinned, so pulling is opt-in via `SPRITE_AUTO_UPDATE=1` rather than automatic. To update a fleet deliberately, use `scripts/update-all-sprites.sh`.
 
 **Note:** During authentication:
 - Claude CLI may start a new Claude session after completing. Just type `exit` or press `Ctrl+C` to exit and continue.

@@ -46,6 +46,13 @@ APP_PORT="${APP_PORT:-8081}"
 WAKEUP_PORT="${WAKEUP_PORT:-8080}"
 TAILSCALE_AUTH_KEY="${TAILSCALE_AUTH_KEY:-}"
 
+# Pull the latest sprite-mobile and claude-hub on every setup run. Off by
+# default: both track main unpinned, and claude-hub is what spawns Claude with
+# --dangerously-skip-permissions, so an auto-pull silently changes the code with
+# the most authority on the box. Set SPRITE_AUTO_UPDATE=1 to opt back in, or
+# update deliberately with scripts/update-all-sprites.sh.
+SPRITE_AUTO_UPDATE="${SPRITE_AUTO_UPDATE:-0}"
+
 # ============================================
 # JSON Helper Functions (no jq dependency)
 # ============================================
@@ -1276,10 +1283,14 @@ step_8_sprite_mobile() {
     SPRITE_MOBILE_DIR="$HOME/.sprite-mobile"
 
     if [ -d "$SPRITE_MOBILE_DIR/.git" ]; then
-        # It's a git repo, pull latest
-        echo "sprite-mobile already exists, pulling latest..."
-        cd "$SPRITE_MOBILE_DIR"
-        git pull
+        if [ "$SPRITE_AUTO_UPDATE" = "1" ]; then
+            echo "sprite-mobile already exists, pulling latest..."
+            cd "$SPRITE_MOBILE_DIR"
+            git pull
+        else
+            echo "sprite-mobile already exists, leaving the checkout alone (SPRITE_AUTO_UPDATE=0)"
+            cd "$SPRITE_MOBILE_DIR"
+        fi
     elif [ -d "$SPRITE_MOBILE_DIR" ]; then
         # Directory exists but not a git repo - remove and clone fresh
         echo "sprite-mobile directory exists but is not a git repo, cloning..."
@@ -1609,7 +1620,7 @@ Claude should proactively manage checkpoints using the `/sprite` skill or `sprit
 ### sprite-mobile (port 8081)
 Mobile-friendly web interface for chatting with Claude Code. Located at `~/.sprite-mobile/`.
 
-- Auto-updates on service start via `git pull`
+- Does not auto-update; re-run setup with `SPRITE_AUTO_UPDATE=1` to pull latest
 - Supports multiple concurrent chat sessions with persistent history
 - Uses WebSocket for real-time streaming
 - Works with claude-hub for multi-client sync
@@ -1670,10 +1681,14 @@ step_12_claude_hub() {
     CLAUDE_HUB_REPO="https://github.com/clouvet/claude-hub.git"
 
     if [ -d "$CLAUDE_HUB_DIR/.git" ]; then
-        # It's a git repo, pull latest
-        echo "claude-hub already exists, pulling latest..."
-        cd "$CLAUDE_HUB_DIR"
-        git pull
+        if [ "$SPRITE_AUTO_UPDATE" = "1" ]; then
+            echo "claude-hub already exists, pulling latest..."
+            cd "$CLAUDE_HUB_DIR"
+            git pull
+        else
+            echo "claude-hub already exists, leaving the checkout alone (SPRITE_AUTO_UPDATE=0)"
+            cd "$CLAUDE_HUB_DIR"
+        fi
     elif [ -d "$CLAUDE_HUB_DIR" ]; then
         # Directory exists but not a git repo - remove and clone fresh
         echo "claude-hub directory exists but is not a git repo, cloning..."
