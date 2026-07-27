@@ -130,22 +130,20 @@ sprite-mobile uses a **multi-service architecture** for multi-client Claude Code
    - Session files in `~/.claude/projects/` preserve full history
 5. **Reconnection**: Resuming a session rejoins the existing process with full history
 
-**⚠️ CRITICAL: Sprite Sleep Behavior**
+**⚠️ Sprite Sleep Behavior**
 
 If you close your browser while Claude is working:
 - WebSocket disconnects → claude-hub keeps Claude process alive
-- **BUT** sprite goes to sleep (no HTTP connections to port 8081)
-- **All processes freeze until sprite wakes up**
+- The generation hold keeps the sprite running, so work continues
+- Once generation finishes, the hold is released and the sprite is free to suspend
 
-**Workarounds for long-running tasks:**
-- Keep browser tab open (even in background)
-- Open terminal session: `sprite exec -s <sprite-name>` keeps sprite awake
+`lib/keepalive.ts` registers a task (`claude-generating`) with the platform Tasks API when a user message is sent, renewing a 5-minute expiry every 60s and deleting it once claude-hub's `/health` reports `keep_sprite_awake: false`. A task is a hold on the current run and needs no client connected, unlike the two WebSocket keepalives. See https://docs.sprites.dev/keeping-sprites-running/
 
-**This is important when:**
-- Running tests that take several minutes
-- Building/compiling large projects
-- Processing large files or datasets
-- Generating extensive code changes
+Inspect the current hold with `sprite-env curl /v1/tasks`.
+
+**Still needs a manual hold:**
+- Work that outlives generation (background builds, long test runs) — the hold is released when Claude stops generating
+- Take your own task for these: `sprite-env curl -X PUT /v1/tasks/my-build -d '{"expire":"30m"}'`, or keep a session open with `sprite exec -s <sprite-name>`
 
 ## Service Management
 

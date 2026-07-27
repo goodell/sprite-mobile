@@ -480,13 +480,23 @@ Connect to `/ws?session={sessionId}` to interact with a chat session.
 
 ### Keepalive
 
-Two WebSocket endpoints keep the Sprite awake:
+Three mechanisms keep the Sprite awake, covering different cases:
 
 1. **Public Gate Keepalive** (`/keepalive` on port 8080): The tailnet-gate opens a WebSocket connection to the sprite's http_port (8080) to keep it awake while the public URL is open. This ensures the sprite doesn't suspend before the Tailscale connection is established.
 
 2. **App Keepalive** (`/ws/keepalive` on port 8081): The sprite-mobile app itself opens a WebSocket to keep the sprite awake while the app is in use.
 
-Both use persistent WebSocket connections because sprites stay awake as long as there's an active connection to their http_port or any running service.
+3. **Generation Hold** (`lib/keepalive.ts`, no browser required): When a user message is sent, the server registers a task with the platform [Tasks API](https://docs.sprites.dev/keeping-sprites-running/) over the management socket at `/.sprite/api.sock`. A task is a hold on the current run — while at least one task is live, the Sprite runs regardless of whether anything is connected.
+
+The first two depend on a client holding a connection open, so they stop protecting a run the moment the last browser tab closes. The generation hold does not, which is what keeps unattended work alive.
+
+**How the hold is scoped:** the task (`claude-generating`) is created with a 5-minute expiry and renewed every 60 seconds, leaving four missed heartbeats of margin. Each renewal first polls claude-hub's `/health`; once `keep_sprite_awake` goes false the task is deleted and renewal stops, so the hold lasts at most ~60s past the end of generation. The hold is also released on `SIGINT`/`SIGTERM`. If the process dies without cleanup the task simply lapses, because expiry is the backstop — a hold can never outlive its run by more than 5 minutes.
+
+Verify the current hold with:
+
+```bash
+sprite-env curl /v1/tasks
+```
 
 ## Session Lifecycle
 
@@ -508,12 +518,15 @@ Both use persistent WebSocket connections because sprites stay awake as long as 
 
 If you close your browser while Claude is working:
 - WebSocket disconnects → claude-hub keeps Claude process alive
-- **BUT** sprite goes to sleep (no HTTP connections to port 8081)
-- All processes freeze until sprite wakes up
+- The generation hold (see [Keepalive](#keepalive)) keeps the sprite running, so work continues
+- Once generation finishes, the hold is released and the sprite is free to suspend
 
-**Workarounds for long-running tasks:**
-- Keep browser tab open (even in background)
-- Open terminal session: `sprite exec -s <sprite-name>` keeps sprite awake
+The hold is scoped to active generation. Work that continues *after* Claude stops generating — a long build or test run kicked off in the background — is not covered, and the sprite can suspend during it. For those, hold the sprite yourself:
+
+```bash
+sprite exec -s <sprite-name>            # an open terminal session keeps it awake
+sprite-env curl -X PUT /v1/tasks/my-build -d '{"expire":"30m"}'   # or take your own task
+```
 
 ## Configuration
 
