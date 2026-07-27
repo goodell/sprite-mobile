@@ -114,7 +114,10 @@ GIT_USER_EMAIL=your@email.com
 
 # Authentication tokens
 GH_TOKEN=ghp_xxx
-CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-xxx
+CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-xxx  # Or ANTHROPIC_CONNECTOR=1 instead, to
+                                          # authenticate Claude Code through the
+                                          # org's Anthropic connector and keep no
+                                          # Anthropic credential on the sprite
 TAILSCALE_AUTH_KEY=tskey-auth-xxx  # Must be reusable!
 FLY_API_TOKEN=fm2_xxx
 SPRITE_API_TOKEN=org/id/token/value

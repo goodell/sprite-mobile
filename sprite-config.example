@@ -15,6 +15,12 @@ GH_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 # OR use an API key instead (uses direct API billing, not subscription)
 #ANTHROPIC_API_KEY=sk-ant-api03-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+# OR authenticate through your org's Anthropic connector on the sprite API gateway,
+# so no Anthropic credential is stored on the sprite at all. Setup looks up the
+# connector URL and writes ANTHROPIC_BASE_URL plus a placeholder ANTHROPIC_AUTH_TOKEN
+# to ~/.claude/settings.json. Requires an Anthropic connector at https://sprites.dev
+# whose access policy covers this sprite. Takes precedence over the tokens above.
+#ANTHROPIC_CONNECTOR=1
 # Tailscale Auth Key (enables automated setup)
 # Create at: https://login.tailscale.com/admin/settings/keys - check "Reusable"
 TAILSCALE_AUTH_KEY=tskey-auth-xxxxxxxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx

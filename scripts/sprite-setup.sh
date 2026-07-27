@@ -46,6 +46,11 @@ APP_PORT="${APP_PORT:-8081}"
 WAKEUP_PORT="${WAKEUP_PORT:-8080}"
 TAILSCALE_AUTH_KEY="${TAILSCALE_AUTH_KEY:-}"
 
+# Authenticate Claude Code through this org's Anthropic connector on the sprite
+# API gateway instead of storing a long-lived Anthropic credential on the sprite.
+# Off by default; set ANTHROPIC_CONNECTOR=1 in ~/.sprite-config to opt in.
+ANTHROPIC_CONNECTOR="${ANTHROPIC_CONNECTOR:-0}"
+
 # Pull the latest sprite-mobile and claude-hub on every setup run. Off by
 # default: both track main unpinned, and claude-hub is what spawns Claude with
 # --dangerously-skip-permissions, so an auto-pull silently changes the code with
@@ -277,6 +282,10 @@ parse_pasted_config() {
                     export ANTHROPIC_API_KEY="$value"
                     echo "  ANTHROPIC_API_KEY: [set]"
                     ;;
+                ANTHROPIC_CONNECTOR)
+                    export ANTHROPIC_CONNECTOR="$value"
+                    echo "  ANTHROPIC_CONNECTOR: $value"
+                    ;;
                 TAILSCALE_AUTH_KEY)
                     export TAILSCALE_AUTH_KEY="$value"
                     echo "  TAILSCALE_AUTH_KEY: [set]"
@@ -357,6 +366,11 @@ EOF
     [ -n "$TAILSCALE_AUTH_KEY" ] && echo "TAILSCALE_AUTH_KEY=$TAILSCALE_AUTH_KEY" >> "$SPRITE_CONFIG_FILE"
     [ -n "$FLY_API_TOKEN" ] && echo "FLY_API_TOKEN=$FLY_API_TOKEN" >> "$SPRITE_CONFIG_FILE"
     [ -n "$SPRITE_API_TOKEN" ] && echo "SPRITE_API_TOKEN=$SPRITE_API_TOKEN" >> "$SPRITE_CONFIG_FILE"
+
+    # Not a credential: an opt-in to resolve Claude Code's auth from the org's
+    # Anthropic connector. Worth replicating, since the URL behind it is looked
+    # up per sprite rather than copied.
+    [ "$ANTHROPIC_CONNECTOR" = "1" ] && echo "ANTHROPIC_CONNECTOR=1" >> "$SPRITE_CONFIG_FILE"
 
     # Sprite network credentials
     if [ -n "$SPRITE_NETWORK_S3_BUCKET" ]; then
@@ -725,6 +739,222 @@ step_2_configuration() {
     fi
 }
 
+# ============================================
+# Claude Code Authentication Helpers
+# ============================================
+
+CLAUDE_SETTINGS_FILE="$HOME/.claude/settings.json"
+GATEWAY_LIST_URL="https://api.sprites.dev/v1/gateway/list"
+
+# Placeholder credential written to settings.json when the Anthropic connector is
+# used. Claude Code refuses to start without some credential, but the gateway
+# injects the real API key server-side, so the value only has to be non-empty.
+# Its distinctive value also makes connector-pointed settings recognizable later.
+CONNECTOR_SENTINEL_TOKEN="sprite-gateway"
+
+# Mark onboarding and bypass-permissions as accepted so a non-interactive Claude
+# never stops at a first-run prompt.
+claude_skip_onboarding() {
+    mkdir -p ~/.claude
+    if [ -f ~/.claude.json ]; then
+        # Update existing file
+        if command -v jq &>/dev/null; then
+            tmp=$(mktemp)
+            jq '.hasCompletedOnboarding = true | .bypassPermissionsModeAccepted = true' ~/.claude.json > "$tmp" && mv "$tmp" ~/.claude.json
+            echo "Updated hasCompletedOnboarding and bypassPermissionsModeAccepted in ~/.claude.json"
+        else
+            # Fallback if jq not available - use sed
+            if ! grep -q '"hasCompletedOnboarding"' ~/.claude.json; then
+                sed -i 's/{/{\"hasCompletedOnboarding\": true, /' ~/.claude.json
+            else
+                sed -i 's/"hasCompletedOnboarding"[[:space:]]*:[[:space:]]*[^,}]*/"hasCompletedOnboarding": true/' ~/.claude.json
+            fi
+            if ! grep -q '"bypassPermissionsModeAccepted"' ~/.claude.json; then
+                sed -i 's/{/{\"bypassPermissionsModeAccepted\": true, /' ~/.claude.json
+            else
+                sed -i 's/"bypassPermissionsModeAccepted"[[:space:]]*:[[:space:]]*[^,}]*/"bypassPermissionsModeAccepted": true/' ~/.claude.json
+            fi
+            echo "Updated hasCompletedOnboarding and bypassPermissionsModeAccepted in ~/.claude.json (via sed)"
+        fi
+    else
+        # Create minimal file
+        cat > ~/.claude.json << CLAUDE_EOF
+{
+  "hasCompletedOnboarding": true,
+  "bypassPermissionsModeAccepted": true,
+  "installMethod": "global",
+  "autoUpdates": true
+}
+CLAUDE_EOF
+        echo "Created ~/.claude.json with required flags"
+    fi
+}
+
+# Echo the name of a JSON-capable tool, or nothing if neither is installed.
+# settings.json carries hooks and permissions, so it is edited with a real parser
+# instead of the sed fallbacks used elsewhere for flatter files.
+json_edit_tool() {
+    if command -v jq &>/dev/null; then
+        echo "jq"
+    elif command -v python3 &>/dev/null; then
+        echo "python3"
+    fi
+}
+
+# Resolve this org's Anthropic connector base URLs from the sprite API gateway,
+# one per line. Empty output means the gateway answered but exposes no Anthropic
+# connector to this sprite; non-zero means it could not be reached.
+anthropic_connector_base_urls() {
+    local list tool
+    list=$(curl -sf --max-time 20 "$GATEWAY_LIST_URL") || return 1
+    tool=$(json_edit_tool)
+
+    case "$tool" in
+        jq)
+            echo "$list" | jq -r '.connections[]? | select(.provider == "anthropic") | .gateway_base_url // empty'
+            ;;
+        python3)
+            echo "$list" | python3 -c '
+import json, sys
+for c in json.load(sys.stdin).get("connections") or []:
+    if c.get("provider") == "anthropic" and c.get("gateway_base_url"):
+        print(c["gateway_base_url"])
+'
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Point Claude Code at the connector by merging ANTHROPIC_BASE_URL and
+# ANTHROPIC_AUTH_TOKEN into the env block of ~/.claude/settings.json, leaving the
+# rest of the file (hooks, permissions, theme) untouched.
+claude_settings_write_connector_env() {
+    local base_url="$1"
+    local tool tmp wrote
+    tool=$(json_edit_tool)
+    [ -z "$tool" ] && return 1
+
+    mkdir -p "$(dirname "$CLAUDE_SETTINGS_FILE")"
+    [ -s "$CLAUDE_SETTINGS_FILE" ] || echo '{}' > "$CLAUDE_SETTINGS_FILE"
+
+    tmp=$(mktemp)
+    wrote=0
+
+    if [ "$tool" = "jq" ]; then
+        if jq --arg url "$base_url" --arg tok "$CONNECTOR_SENTINEL_TOKEN" \
+            '.env = ((.env // {}) + {ANTHROPIC_BASE_URL: $url, ANTHROPIC_AUTH_TOKEN: $tok})' \
+            "$CLAUDE_SETTINGS_FILE" > "$tmp"; then
+            wrote=1
+        fi
+    else
+        if CONNECTOR_BASE_URL="$base_url" CONNECTOR_TOKEN="$CONNECTOR_SENTINEL_TOKEN" \
+            python3 -c '
+import json, os, sys
+with open(sys.argv[1]) as f:
+    settings = json.load(f)
+settings.setdefault("env", {}).update({
+    "ANTHROPIC_BASE_URL": os.environ["CONNECTOR_BASE_URL"],
+    "ANTHROPIC_AUTH_TOKEN": os.environ["CONNECTOR_TOKEN"],
+})
+json.dump(settings, sys.stdout, indent=2)
+print()
+' "$CLAUDE_SETTINGS_FILE" > "$tmp"; then
+            wrote=1
+        fi
+    fi
+
+    # Only replace the live file once the edit produced something; a parse error
+    # on an existing settings.json must not truncate it.
+    if [ "$wrote" != "1" ] || [ ! -s "$tmp" ]; then
+        rm -f "$tmp"
+        echo "  Error: could not edit $CLAUDE_SETTINGS_FILE (left unchanged)"
+        echo "    Check that it is valid JSON, or add these two keys under \"env\" by hand:"
+        echo "      \"ANTHROPIC_BASE_URL\": \"$base_url\""
+        echo "      \"ANTHROPIC_AUTH_TOKEN\": \"$CONNECTOR_SENTINEL_TOKEN\""
+        return 1
+    fi
+
+    mv "$tmp" "$CLAUDE_SETTINGS_FILE"
+}
+
+# Look up the connector and wire Claude Code to it. Non-zero on any failure, so
+# the caller can fall back to token auth rather than leave the sprite unable to
+# authenticate at all.
+configure_anthropic_connector() {
+    echo "ANTHROPIC_CONNECTOR=1, resolving the Anthropic connector on the sprite API gateway..."
+
+    if [ -z "$(json_edit_tool)" ]; then
+        echo "  Error: neither jq nor python3 is available to edit $CLAUDE_SETTINGS_FILE"
+        return 1
+    fi
+
+    local urls
+    if ! urls=$(anthropic_connector_base_urls); then
+        echo "  Error: could not read $GATEWAY_LIST_URL"
+        return 1
+    fi
+
+    if [ -z "$urls" ]; then
+        echo "  Error: no Anthropic connector is visible to this sprite"
+        echo "    Add one at https://sprites.dev (Connectors -> Anthropic), and check that this"
+        echo "    sprite's labels satisfy the connector's access policy, then re-run step 3."
+        return 1
+    fi
+
+    local base_url count
+    base_url=$(echo "$urls" | head -1)
+    count=$(echo "$urls" | grep -c .)
+    if [ "$count" -gt 1 ]; then
+        echo "  Note: $count Anthropic connectors visible, using the first: $base_url"
+    fi
+
+    # Prove the gateway injects a working credential before writing settings that
+    # every later Claude invocation on this sprite will depend on.
+    local http_code
+    http_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
+        "$base_url/v1/models" \
+        -H "anthropic-version: 2023-06-01" \
+        -H "Authorization: Bearer $CONNECTOR_SENTINEL_TOKEN" || echo "000")
+    if [ "$http_code" != "200" ]; then
+        echo "  Error: $base_url/v1/models returned HTTP $http_code, expected 200"
+        echo "    The connector exists but is not usable from this sprite yet."
+        return 1
+    fi
+    echo "  Connector reachable: $base_url"
+
+    claude_settings_write_connector_env "$base_url" || return 1
+    echo "  Wrote to $CLAUDE_SETTINGS_FILE (env):"
+    echo "    ANTHROPIC_BASE_URL=$base_url"
+    echo "    ANTHROPIC_AUTH_TOKEN=$CONNECTOR_SENTINEL_TOKEN (placeholder; the gateway holds the real key)"
+
+    update_sprite_config "ANTHROPIC_CONNECTOR" "1"
+    claude_skip_onboarding
+
+    if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || [ -n "$ANTHROPIC_API_KEY" ]; then
+        echo ""
+        echo "  Warning: CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY is also set."
+        echo "    Two credentials are now configured, and which one Claude Code prefers is not"
+        echo "    decided by this script. Remove the token from ~/.sprite-config to be sure the"
+        echo "    connector is what gets used."
+    fi
+
+    return 0
+}
+
+# The connector base URL embeds a connection id that can be rotated or revoked,
+# so flag a settings file that was pointed at a gateway without the opt-in set:
+# it may be stale, and this script did not put it there.
+warn_if_unmanaged_connector_settings() {
+    [ -f "$CLAUDE_SETTINGS_FILE" ] || return 0
+    grep -q "$CONNECTOR_SENTINEL_TOKEN" "$CLAUDE_SETTINGS_FILE" 2>/dev/null || return 0
+
+    echo "Note: $CLAUDE_SETTINGS_FILE already points Claude Code at a sprite gateway connector,"
+    echo "  but ANTHROPIC_CONNECTOR is not 1 so it was left exactly as it is. Set"
+    echo "  ANTHROPIC_CONNECTOR=1 in ~/.sprite-config to have setup verify and refresh that URL."
+}
+
 step_3_claude() {
     echo ""
     echo "=== Step 3: Claude CLI Authentication ==="
@@ -739,46 +969,25 @@ step_3_claude() {
         if [ "$token_type" = "oauth" ]; then
             update_sprite_config "CLAUDE_CODE_OAUTH_TOKEN" "$token_value"
             echo "Saved CLAUDE_CODE_OAUTH_TOKEN to ~/.sprite-config"
-
-            # Set required flags in ~/.claude.json to skip onboarding and permissions
-            mkdir -p ~/.claude
-            if [ -f ~/.claude.json ]; then
-                # Update existing file
-                if command -v jq &>/dev/null; then
-                    tmp=$(mktemp)
-                    jq '.hasCompletedOnboarding = true | .bypassPermissionsModeAccepted = true' ~/.claude.json > "$tmp" && mv "$tmp" ~/.claude.json
-                    echo "Updated hasCompletedOnboarding and bypassPermissionsModeAccepted in ~/.claude.json"
-                else
-                    # Fallback if jq not available - use sed
-                    if ! grep -q '"hasCompletedOnboarding"' ~/.claude.json; then
-                        sed -i 's/{/{\"hasCompletedOnboarding\": true, /' ~/.claude.json
-                    else
-                        sed -i 's/"hasCompletedOnboarding"[[:space:]]*:[[:space:]]*[^,}]*/"hasCompletedOnboarding": true/' ~/.claude.json
-                    fi
-                    if ! grep -q '"bypassPermissionsModeAccepted"' ~/.claude.json; then
-                        sed -i 's/{/{\"bypassPermissionsModeAccepted\": true, /' ~/.claude.json
-                    else
-                        sed -i 's/"bypassPermissionsModeAccepted"[[:space:]]*:[[:space:]]*[^,}]*/"bypassPermissionsModeAccepted": true/' ~/.claude.json
-                    fi
-                    echo "Updated hasCompletedOnboarding and bypassPermissionsModeAccepted in ~/.claude.json (via sed)"
-                fi
-            else
-                # Create minimal file
-                cat > ~/.claude.json << CLAUDE_EOF
-{
-  "hasCompletedOnboarding": true,
-  "bypassPermissionsModeAccepted": true,
-  "installMethod": "global",
-  "autoUpdates": true
-}
-CLAUDE_EOF
-                echo "Created ~/.claude.json with required flags"
-            fi
+            claude_skip_onboarding
         else
             update_sprite_config "ANTHROPIC_API_KEY" "$token_value"
             echo "Saved ANTHROPIC_API_KEY to ~/.sprite-config"
         fi
     }
+
+    # The connector is an explicit opt-in, so it takes precedence over any token
+    # already in the config. If it cannot be set up, fall through to the token
+    # paths below instead of leaving the sprite with no way to authenticate.
+    if [ "$ANTHROPIC_CONNECTOR" = "1" ]; then
+        if configure_anthropic_connector; then
+            echo "Claude CLI authentication configured via the Anthropic connector"
+            return
+        fi
+        echo "Connector setup did not complete, falling back to token authentication..."
+    else
+        warn_if_unmanaged_connector_settings
+    fi
 
     # Save tokens to ~/.sprite-config if provided (regardless of current auth status)
     if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
@@ -1913,6 +2122,8 @@ show_help() {
     echo "Environment variables for non-interactive auth:"
     echo "  CLAUDE_CODE_OAUTH_TOKEN  OAuth token from 'claude setup-token' (preserves subscription)"
     echo "  ANTHROPIC_API_KEY        Direct API key (uses API billing, not subscription)"
+    echo "  ANTHROPIC_CONNECTOR      Set to 1 to authenticate via the org's Anthropic connector"
+    echo "                           on the sprite API gateway, storing no credential on the sprite"
     echo "  GH_TOKEN                 GitHub Personal Access Token"
     echo "  TAILSCALE_AUTH_KEY       Tailscale reusable auth key"
     echo "  FLY_API_TOKEN            Fly.io API token (from 'flyctl auth token')"
