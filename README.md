@@ -58,6 +58,7 @@ The app is installed to `~/.sprite-mobile` (hidden directory). Re-running setup 
 
 **Note:** During authentication:
 - Claude CLI may start a new Claude session after completing. Just type `exit` or press `Ctrl+C` to exit and continue.
+- Step 3 accepts an OAuth token, an API key, or `ANTHROPIC_CONNECTOR=1` to authenticate through your org's Anthropic connector instead of storing a credential on the sprite. See [Authenticating Claude Code via the Anthropic connector](#authenticating-claude-code-via-the-anthropic-connector).
 
 ## Sprite Orchestration
 
@@ -321,10 +322,23 @@ SPRITE_MOBILE_REPO=https://github.com/org/sprite-mobile
 | `SPRITE_NETWORK_ORG` | Fly.io org for sprite network | `my-org` |
 | `GH_TOKEN` | GitHub Personal Access Token | `ghp_xxxxx` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code OAuth token | `sk-ant-oat01-xxxxx` |
+| `ANTHROPIC_CONNECTOR` | Authenticate Claude Code via the org's Anthropic connector instead of a stored token | `1` |
 | `FLY_API_TOKEN` | Fly.io API token | `fm2_xxxxx` |
 | `SPRITE_API_TOKEN` | Sprite CLI API token | `your-org-name/org/id/token` |
 
 These are automatically configured by the setup script and stored in `~/.sprite-config`.
+
+### Authenticating Claude Code via the Anthropic connector
+
+Setting `ANTHROPIC_CONNECTOR=1` in `~/.sprite-config` authenticates Claude Code through your org's Anthropic connector on the sprite API gateway, so the sprite never holds an Anthropic credential. Setup step 3 then:
+
+1. Looks up the connector's `gateway_base_url` from `https://api.sprites.dev/v1/gateway/list`
+2. Probes it once to confirm the gateway injects a working key
+3. Merges `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN=sprite-gateway` into the `env` block of `~/.claude/settings.json`, leaving hooks and permissions alone
+
+`ANTHROPIC_AUTH_TOKEN` is a placeholder: Claude Code will not start without some credential, but the real key lives in the gateway. This requires an Anthropic connector at [sprites.dev](https://sprites.dev) whose access policy covers the sprite — if none is visible, or the probe fails, setup says so and falls back to token authentication rather than leaving the sprite unable to authenticate.
+
+The flag takes precedence over `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY`; setup warns if a token is also configured, since it does not control which one Claude Code prefers. Because the connector URL is resolved per sprite rather than copied, the flag replicates to new sprites via `~/.sprite-config`.
 
 ## Architecture
 

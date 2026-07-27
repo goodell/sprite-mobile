@@ -509,6 +509,8 @@ TAILSCALE_AUTH_KEY=tskey-auth-xxxxx
 
 Both bash and zsh automatically source this file.
 
+`ANTHROPIC_CONNECTOR=1` is an alternative to `CLAUDE_CODE_OAUTH_TOKEN`/`ANTHROPIC_API_KEY`: setup step 3 resolves the org's Anthropic connector from `https://api.sprites.dev/v1/gateway/list`, verifies it, and writes `ANTHROPIC_BASE_URL` plus a placeholder `ANTHROPIC_AUTH_TOKEN=sprite-gateway` into the `env` block of `~/.claude/settings.json`. The real key stays in the gateway, so no Anthropic credential is stored on the sprite. See the README for details.
+
 ### Replicating Configuration
 
 ```bash
